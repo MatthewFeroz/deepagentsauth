@@ -17,6 +17,13 @@ Implements the endpoints the Deep Agents async subagent middleware calls
 Persistence uses an in-memory SQLite database (no files, no setup required).
 The schema is created automatically on startup.
 
+.. warning:: Security
+
+   This example has **no authentication**. All endpoints are publicly
+   accessible. Before deploying beyond localhost, add an authentication
+   layer (e.g. API-key header validation, OAuth2 middleware, or a
+   reverse proxy with auth).
+
 Run:
     ANTHROPIC_API_KEY=... uvicorn server:app --port 2024
 
@@ -129,7 +136,11 @@ async def web_search(query: str) -> str:
         async with httpx.AsyncClient() as client:
             res = await client.post(
                 "https://api.tavily.com/search",
-                json={"api_key": os.environ["TAVILY_API_KEY"], "query": query, "max_results": 5},
+                json={
+                    "api_key": os.environ["TAVILY_API_KEY"],
+                    "query": query,
+                    "max_results": 5,
+                },
                 timeout=30,
             )
         data = res.json()
@@ -142,12 +153,14 @@ async def web_search(query: str) -> str:
         )
 
     # Stub search — replace with a real search API or remove this branch.
-    return "\n".join([
-        f'[stub] Search results for "{query}":',
-        f"1. Key finding: Recent developments show significant progress in {query}",
-        f"2. Expert analysis: Industry leaders are investing heavily in {query}",
-        f"3. Market data: The {query} sector has seen notable activity this quarter",
-    ])
+    return "\n".join(
+        [
+            f'[stub] Search results for "{query}":',
+            f"1. Key finding: Recent developments show significant progress in {query}",
+            f"2. Expert analysis: Industry leaders are investing heavily in {query}",
+            f"3. Market data: The {query} sector has seen notable activity this quarter",
+        ]
+    )
 
 
 from deepagents import create_deep_agent  # noqa: E402
@@ -166,6 +179,7 @@ _agent = create_deep_agent(
 
 # ── Run executor ──────────────────────────────────────────────────────────────
 
+
 async def _execute_run(run_id: str, thread_id: str, user_message: str) -> None:
     """Invoke the agent and persist the result; called as a fire-and-forget task."""
     _conn.execute("UPDATE runs SET status = 'running' WHERE run_id = ?", (run_id,))
@@ -173,7 +187,9 @@ async def _execute_run(run_id: str, thread_id: str, user_message: str) -> None:
     try:
         result = await _agent.ainvoke({"messages": [HumanMessage(user_message)]})
         last = result["messages"][-1]
-        output = last.content if isinstance(last.content, str) else json.dumps(last.content)
+        output = (
+            last.content if isinstance(last.content, str) else json.dumps(last.content)
+        )
         assistant_msg = {"role": "assistant", "content": output}
         # Fetch current messages, append the assistant reply, and persist.
         # values.messages is what the LangGraph SDK reads on success.
@@ -192,18 +208,21 @@ async def _execute_run(run_id: str, thread_id: str, user_message: str) -> None:
     except Exception as exc:  # noqa: BLE001
         _conn.execute(
             "UPDATE runs SET status = 'error', error = ? WHERE run_id = ?",
-            (str(exc), run_id),
+            (f"{type(exc).__name__}: agent execution failed", run_id),
         )
         _conn.commit()
 
 
 # ── App ───────────────────────────────────────────────────────────────────────
 
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):  # type: ignore[type-arg]
     _init_db()
     if not os.environ.get("TAVILY_API_KEY"):
-        print("[warn] TAVILY_API_KEY not set — using stub search. Set it for real web search.")
+        print(
+            "[warn] TAVILY_API_KEY not set — using stub search. Set it for real web search."
+        )
     yield
 
 
@@ -211,6 +230,7 @@ app = FastAPI(lifespan=_lifespan)
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
+
 
 @app.get("/ok")
 async def health() -> dict[str, bool]:

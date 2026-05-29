@@ -801,6 +801,7 @@ LANGSMITH_API_KEY=
 # SUPABASE_URL=
 # SUPABASE_PUBLISHABLE_DEFAULT_KEY=
 # CLERK_SECRET_KEY=
+# CLERK_ISSUER=  # optional — Clerk issuer URL for JWT validation (e.g. https://<your-domain>.clerk.accounts.dev)
 
 # Frontend (optional, uncomment for [frontend] + matching [auth])
 # Clerk only — browser-facing publishable key. Supabase reuses the keys above.

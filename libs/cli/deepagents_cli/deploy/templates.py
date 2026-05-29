@@ -303,6 +303,7 @@ Fetches JWKS from Clerk's API, caches the signing keys, and verifies
 the session JWT locally. Scopes resources per authenticated user.
 """
 
+import logging
 import os
 
 import jwt as pyjwt
@@ -310,9 +311,12 @@ from jwt import PyJWKClient
 from langgraph_sdk import Auth
 from langgraph_sdk.auth import is_studio_user
 
+_logger = logging.getLogger(__name__)
+
 auth = Auth()
 
 CLERK_SECRET_KEY = os.environ["CLERK_SECRET_KEY"]
+_CLERK_ISSUER = os.environ.get("CLERK_ISSUER")
 
 _jwks_client = PyJWKClient(
     "https://api.clerk.com/v1/jwks",
@@ -353,14 +357,21 @@ async def get_current_user(
 
     try:
         signing_key = _jwks_client.get_signing_key_from_jwt(token)
+        decode_options = {
+            "algorithms": ["RS256"],
+            "options": {"require": ["sub", "iat", "exp"]},
+        }
+        if _CLERK_ISSUER:
+            decode_options["issuer"] = _CLERK_ISSUER
         payload = pyjwt.decode(
             token,
             signing_key.key,
-            algorithms=["RS256"],
+            **decode_options,
         )
-    except pyjwt.exceptions.PyJWTError as exc:
+    except pyjwt.exceptions.PyJWTError:
+        _logger.debug("JWT validation failed", exc_info=True)
         raise Auth.exceptions.HTTPException(
-            status_code=401, detail=f"Invalid token: {exc}"
+            status_code=401, detail="Invalid or expired token"
         )
 
     return {
