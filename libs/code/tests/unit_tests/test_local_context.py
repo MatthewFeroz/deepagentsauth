@@ -1567,6 +1567,73 @@ class TestBuildMcpContext:
         assert "**slack** (http): (no tools registered)" in result
         assert "FAILED TO LOAD" not in result
 
+    def test_zero_tool_bug_regression(self) -> None:
+        """Regression: zero-tool servers must not all render identically.
+
+        Before the fix in 7e7a5675, every server with an empty tool list was
+        rendered as ``(no tools)`` regardless of its ``status``/``error``
+        fields.  The model read that benign label and concluded the
+        integration was simply unavailable, silently refusing user requests
+        (e.g. "send a Slack message") instead of surfacing the load failure
+        or auth prompt.
+
+        This test constructs the exact mixed-server scenario from the bug
+        report — one healthy-but-empty server, one errored, and one needing
+        auth — and asserts that each renders with distinct, actionable text
+        so the model can respond appropriately.
+        """
+        healthy = MCPServerInfo(name="empty", transport="sse", tools=())
+        errored = MCPServerInfo(
+            name="slack",
+            transport="http",
+            tools=(),
+            status="error",
+            error="connection refused",
+        )
+        needs_auth = MCPServerInfo(
+            name="github",
+            transport="http",
+            tools=(),
+            status="unauthenticated",
+            error="OAuth token expired",
+        )
+
+        result = _build_mcp_context([healthy, errored, needs_auth])
+
+        # ---- header counts all three servers, all with zero tools ----------
+        assert "(3 servers, 0 tools)" in result
+
+        # ---- each server must appear on its own line -----------------------
+        lines = result.splitlines()
+        # header + 3 server bullets = 4 lines total
+        assert len(lines) == 4
+
+        # ---- healthy empty server: benign label, no error language ---------
+        healthy_line = [ln for ln in lines if "**empty**" in ln]
+        assert len(healthy_line) == 1
+        assert "(no tools registered)" in healthy_line[0]
+        assert "FAILED TO LOAD" not in healthy_line[0]
+        assert "NEEDS LOGIN" not in healthy_line[0]
+
+        # ---- errored server: failure surfaced to the model -----------------
+        error_line = [ln for ln in lines if "**slack**" in ln]
+        assert len(error_line) == 1
+        assert "FAILED TO LOAD" in error_line[0]
+        assert "connection refused" in error_line[0]
+        assert "temporarily unavailable" in error_line[0]
+        # Old buggy rendering must not appear.
+        assert "(no tools)" not in error_line[0]
+        assert "(no tools registered)" not in error_line[0]
+
+        # ---- unauthenticated server: auth prompt, not a failure ------------
+        auth_line = [ln for ln in lines if "**github**" in ln]
+        assert len(auth_line) == 1
+        assert "NEEDS LOGIN" in auth_line[0]
+        assert "OAuth token expired" in auth_line[0]
+        assert "/mcp" in auth_line[0]
+        assert "FAILED TO LOAD" not in auth_line[0]
+        assert "(no tools registered)" not in auth_line[0]
+
     def test_long_tool_list_truncated(self) -> None:
         names = [f"tool_{i}" for i in range(15)]
         server = _make_server("big", "stdio", names)
