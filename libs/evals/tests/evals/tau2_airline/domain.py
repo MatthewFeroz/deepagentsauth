@@ -11,7 +11,9 @@ Source: https://github.com/sierra-research/tau2-bench (dev/tau3 branch)
 
 from __future__ import annotations
 
+import ast
 import json
+import operator
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,53 @@ from typing import Any, Literal
 
 from langchain_core.tools import StructuredTool, ToolException
 from pydantic import BaseModel, Field
+
+# ---------------------------------------------------------------------------
+# Safe arithmetic evaluator (replaces eval() for the calculate tool)
+# ---------------------------------------------------------------------------
+
+_SAFE_OPS: dict[type, Any] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def _safe_eval_arithmetic(expression: str) -> float:
+    """Evaluate a simple arithmetic expression without ``eval()``.
+
+    Supports ``+``, ``-``, ``*``, ``/``, parentheses, and numeric literals.
+
+    Raises:
+        ValueError: If the expression contains unsupported operations.
+    """
+    tree = ast.parse(expression.strip(), mode="eval")
+
+    def _eval(node: ast.expr) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, int | float):
+            return float(node.value)
+        if isinstance(node, ast.BinOp):
+            op = _SAFE_OPS.get(type(node.op))
+            if op is None:
+                msg = f"Unsupported operator: {type(node.op).__name__}"
+                raise ValueError(msg)
+            return op(_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.UnaryOp):
+            op = _SAFE_OPS.get(type(node.op))
+            if op is None:
+                msg = f"Unsupported unary operator: {type(node.op).__name__}"
+                raise ValueError(msg)
+            return op(_eval(node.operand))
+        msg = f"Unsupported expression: {type(node).__name__}"
+        raise ValueError(msg)
+
+    return _eval(tree)
+
 
 # ---------------------------------------------------------------------------
 # Type aliases
@@ -754,7 +803,7 @@ def create_airline_tools(
         args = {"expression": expression}
         if not all(c in "0123456789+-*/(). " for c in expression):
             return _log_error("calculate", args, "Invalid characters in expression")
-        result = str(round(float(eval(expression, {"__builtins__": None}, {})), 2))
+        result = str(round(float(_safe_eval_arithmetic(expression)), 2))
         return _log_and_return("calculate", args, result)
 
     # --- transfer_to_human_agents ---
