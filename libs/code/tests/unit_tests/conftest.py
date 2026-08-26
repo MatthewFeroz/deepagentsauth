@@ -192,6 +192,16 @@ def _clear_tavily_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _clear_merge_gateway_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent developer Gateway credentials from triggering catalog requests."""
+    for key in (
+        "MERGE_GATEWAY_API_KEY",
+        "DEEPAGENTS_CODE_MERGE_GATEWAY_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _clear_project_mcp_trust_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent developer MCP trust decisions from changing unit-test behavior.
 

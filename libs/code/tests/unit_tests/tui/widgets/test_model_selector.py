@@ -3099,6 +3099,21 @@ class TestCuratedModelSelection:
         )
         assert curated == all_models[:2]
 
+    def test_merge_gateway_models_are_recommended(self) -> None:
+        """Gateway users see representative frontier models in curated mode."""
+        from deepagents_code.tui.widgets import model_selector
+
+        all_models = [
+            ("merge-gateway:anthropic/claude-sonnet-5", "merge-gateway"),
+            ("merge-gateway:openai/gpt-5.6-sol", "merge-gateway"),
+            ("merge-gateway:openai/gpt-4o", "merge-gateway"),
+        ]
+
+        curated = ModelSelectorScreen._curate_models(all_models)
+
+        assert curated == all_models[:2]
+        assert all(spec in model_selector._RECOMMENDED_MODELS for spec, _ in curated)
+
     def test_curated_models_filter_frontier_in_default_order(self) -> None:
         """Onboarding curation should preserve the model switcher's order."""
         all_models = [

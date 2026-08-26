@@ -92,6 +92,8 @@ _RECOMMENDED_MODELS: dict[str, str] = {
     "fireworks:accounts/fireworks/models/minimax-m3": "MiniMax-M3",
     "fireworks:accounts/fireworks/models/qwen3p7-plus": "Qwen 3.7 Plus",
     "google_genai:gemini-3.7-flash": "Gemini 3.7 Flash",
+    "merge-gateway:anthropic/claude-sonnet-5": "Claude Sonnet 5",
+    "merge-gateway:openai/gpt-5.6-sol": "GPT-5.6 Sol",
     "meta:muse-spark-1.2": "Muse Spark 1.2",
     "ollama:deepseek-v4-flash:cloud": "DeepSeek V4 Flash",
     "ollama:deepseek-v4-pro:cloud": "DeepSeek V4 Pro",

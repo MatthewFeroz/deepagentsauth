@@ -1,6 +1,7 @@
 """Tests for model_config module."""
 
 import io
+import json
 import logging
 import sys
 import threading
@@ -10,6 +11,7 @@ from contextlib import AbstractContextManager, suppress
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
+from urllib.request import Request
 
 import pytest
 
@@ -233,6 +235,7 @@ class TestRetryParamByProvider:
         """Major retry-enabled providers use `max_retries`."""
         assert RETRY_PARAM_BY_PROVIDER["bedrock"] == "max_retries"
         assert RETRY_PARAM_BY_PROVIDER["fireworks"] == "max_retries"
+        assert RETRY_PARAM_BY_PROVIDER["merge-gateway"] == "max_retries"
         assert RETRY_PARAM_BY_PROVIDER["meta"] == "max_retries"
         assert RETRY_PARAM_BY_PROVIDER["openai"] == "max_retries"
 
@@ -2019,6 +2022,7 @@ class TestProviderApiKeyEnv:
         assert PROVIDER_API_KEY_ENV["groq"] == "GROQ_API_KEY"
         assert PROVIDER_API_KEY_ENV["huggingface"] == "HUGGINGFACEHUB_API_TOKEN"
         assert PROVIDER_API_KEY_ENV["ibm"] == "WATSONX_APIKEY"
+        assert PROVIDER_API_KEY_ENV["merge-gateway"] == "MERGE_GATEWAY_API_KEY"
         assert PROVIDER_API_KEY_ENV["meta"] == "MODEL_API_KEY"
         assert PROVIDER_API_KEY_ENV["mistralai"] == "MISTRAL_API_KEY"
         assert PROVIDER_API_KEY_ENV["nvidia"] == "NVIDIA_API_KEY"
@@ -2027,6 +2031,65 @@ class TestProviderApiKeyEnv:
         assert PROVIDER_API_KEY_ENV["perplexity"] == "PPLX_API_KEY"
         assert PROVIDER_API_KEY_ENV["together"] == "TOGETHER_API_KEY"
         assert PROVIDER_API_KEY_ENV["xai"] == "XAI_API_KEY"
+
+
+class TestMergeGatewayDiscovery:
+    """Tests for account-scoped Merge Gateway model discovery."""
+
+    @staticmethod
+    def _model(*, tool_calling: bool = True) -> dict[str, object]:
+        return {
+            "model": "anthropic/claude-sonnet-5",
+            "availability_status": "available",
+            "vendors": {
+                "anthropic": {
+                    "availability_status": "available",
+                    "capabilities": {
+                        "input": ["text"],
+                        "output": ["text"],
+                        "supports_tool_calling": tool_calling,
+                    },
+                }
+            },
+        }
+
+    def test_fetches_usable_models_across_pages(self) -> None:
+        pages = [
+            {
+                "data": [self._model(tool_calling=False)],
+                "has_more": True,
+                "next_cursor": "next",
+            },
+            {"data": [self._model()], "has_more": False},
+        ]
+        requests: list[Request] = []
+
+        def fake_urlopen(request: Request, timeout: float) -> _BytesContext:
+            requests.append(request)
+            assert timeout == 3
+            return _BytesContext(json.dumps(pages[len(requests) - 1]).encode())
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            models = model_config._fetch_merge_gateway_models("mg_secret", timeout=3)
+
+        assert models == ("anthropic/claude-sonnet-5",)
+        assert requests[0].get_header("Authorization") == "Bearer mg_secret"
+        assert "cursor=next" in requests[1].full_url
+
+    def test_available_models_include_gateway_discovery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            ModelConfig, "load", lambda *_args, **_kwargs: ModelConfig()
+        )
+        monkeypatch.setattr(model_config, "_get_provider_profile_modules", list)
+        monkeypatch.setattr(
+            model_config,
+            "_get_merge_gateway_models",
+            lambda: ("anthropic/claude-sonnet-5",),
+        )
+
+        assert get_available_models()["merge-gateway"] == ["anthropic/claude-sonnet-5"]
 
 
 class TestProviderBaseUrlEnv:

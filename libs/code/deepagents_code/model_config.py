@@ -799,6 +799,18 @@ Sized to fit comfortably above the provider-grouped list in `/model` without
 pushing the rest of the catalog off-screen on a typical terminal.
 """
 
+MERGE_GATEWAY_PROVIDER = "merge-gateway"
+"""Provider identifier used by Models.dev and OpenCode for Merge Gateway."""
+
+MERGE_GATEWAY_MODELS_URL = "https://api-gateway.merge.dev/v1/models"
+"""Account-scoped model catalog endpoint used by Models.dev's sync."""
+
+MERGE_GATEWAY_OPENAI_BASE_URL = "https://api-gateway.merge.dev/v1/openai"
+"""OpenAI-compatible endpoint documented for LangChain clients."""
+
+MERGE_GATEWAY_DISCOVERY_TIMEOUT_SECONDS = 5.0
+"""Timeout for loading the account-visible Merge Gateway model catalog."""
+
 LANGSMITH_GATEWAY_PROVIDERS: frozenset[str] = frozenset(
     {"anthropic", "baseten", "fireworks", "google_genai", "openai"}
 )
@@ -859,6 +871,7 @@ PROVIDER_API_KEY_ENV: dict[str, str] = {
     "huggingface": "HUGGINGFACEHUB_API_TOKEN",
     "ibm": "WATSONX_APIKEY",
     "litellm": "LITELLM_API_KEY",
+    MERGE_GATEWAY_PROVIDER: "MERGE_GATEWAY_API_KEY",
     "meta": "MODEL_API_KEY",
     "mistralai": "MISTRAL_API_KEY",
     "nvidia": "NVIDIA_API_KEY",
@@ -950,6 +963,7 @@ RETRY_PARAM_BY_PROVIDER: dict[str, str] = {
     "google_vertexai": "max_retries",
     "groq": "max_retries",
     "litellm": "max_retries",
+    MERGE_GATEWAY_PROVIDER: "max_retries",
     "meta": "max_retries",
     "mistralai": "max_retries",
     "openai": "max_retries",
@@ -1232,6 +1246,7 @@ timeout, which defers to the HTTP probe) -- is still re-probed (its empty
 result is not cached), so a later `ollama pull` is discovered without
 `/reload`. Cleared by `clear_caches()`."""
 _ollama_model_profiles_cache: dict[tuple[str, str], dict[str, Any]] = {}
+_merge_gateway_models_cache: tuple[str, ...] | None = None
 _profiles_cache: Mapping[str, ModelProfileEntry] | None = None
 _profiles_override_cache: tuple[int, Mapping[str, ModelProfileEntry]] | None = None
 
@@ -1241,7 +1256,7 @@ def clear_caches() -> None:
 
     Intended for tests and for the `/reload` command.
     """
-    global _available_models_cache, _builtin_providers_cache, _default_config_cache, _profiles_cache, _profiles_override_cache  # noqa: PLW0603, E501  # Module-level caches require global statement
+    global _available_models_cache, _builtin_providers_cache, _default_config_cache, _merge_gateway_models_cache, _profiles_cache, _profiles_override_cache  # noqa: PLW0603, E501  # Module-level caches require global statement
     _available_models_cache = None
     _builtin_providers_cache = None
     _default_config_cache = None
@@ -1249,6 +1264,7 @@ def clear_caches() -> None:
     _ollama_installed_models_cache.clear()
     _ollama_unreachable_endpoints.clear()
     _ollama_model_profiles_cache.clear()
+    _merge_gateway_models_cache = None
     _profiles_cache = None
     _profiles_override_cache = None
     # The thread config cache holds `[threads]` from the same file. Its read
@@ -1554,6 +1570,11 @@ def _discover_available_models(*, apply_allowlist: bool) -> dict[str, list[str]]
                 if model not in existing:
                     available[provider_name].append(model)
 
+    if config.is_provider_enabled(MERGE_GATEWAY_PROVIDER):
+        gateway_models = _get_merge_gateway_models()
+        if gateway_models:
+            available[MERGE_GATEWAY_PROVIDER] = list(gateway_models)
+
     # `langchain-ollama` ships no profile data, so the steps above leave the
     # switcher empty unless the user hand-curates `models = [...]` in config.
     # Probe the daemon for installed models and merge them in,
@@ -1851,6 +1872,99 @@ def get_model_profiles(
     else:
         _profiles_override_cache = (id(cli_override), frozen)
     return frozen
+
+
+def _merge_gateway_model_id(model: object) -> str | None:
+    """Return the ID when a Gateway model can run a text-and-tools agent."""
+    if not isinstance(model, dict) or model.get("availability_status") != "available":
+        return None
+    model_id = model.get("model")
+    vendors = model.get("vendors")
+    if not isinstance(model_id, str) or not isinstance(vendors, dict):
+        return None
+    for vendor in vendors.values():
+        if not isinstance(vendor, dict):
+            continue
+        capabilities = vendor.get("capabilities")
+        if vendor.get("availability_status") != "available" or not isinstance(
+            capabilities, dict
+        ):
+            continue
+        inputs = capabilities.get("input")
+        outputs = capabilities.get("output")
+        if (
+            isinstance(inputs, list)
+            and "text" in inputs
+            and isinstance(outputs, list)
+            and "text" in outputs
+            and capabilities.get("supports_tool_calling") is True
+        ):
+            return model_id
+    return None
+
+
+def _fetch_merge_gateway_models(
+    api_key: str, *, timeout: float = MERGE_GATEWAY_DISCOVERY_TIMEOUT_SECONDS
+) -> tuple[str, ...]:
+    """Fetch usable model IDs from Merge Gateway's paginated catalog.
+
+    Args:
+        api_key: Merge Gateway bearer token.
+        timeout: Per-request timeout in seconds.
+
+    Returns:
+        Ordered model IDs that support text input, text output, and tools.
+
+    Raises:
+        TypeError: If the response does not contain a model list.
+        ValueError: If pagination does not provide a new cursor.
+    """
+    import json
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+
+    models: dict[str, None] = {}
+    seen_cursors: set[str] = set()
+    cursor: str | None = None
+    while True:
+        query = {"limit": "500"}
+        if cursor:
+            query["cursor"] = cursor
+        request = Request(  # noqa: S310  # fixed HTTPS origin
+            f"{MERGE_GATEWAY_MODELS_URL}?{urlencode(query)}",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310
+            payload = json.loads(response.read().decode())
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            msg = "Merge Gateway returned an unexpected model catalog"
+            raise TypeError(msg)
+        for item in payload["data"]:
+            if model_id := _merge_gateway_model_id(item):
+                models[model_id] = None
+        if payload.get("has_more") is not True:
+            return tuple(models)
+        cursor = payload.get("next_cursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+            msg = "Merge Gateway returned an invalid pagination cursor"
+            raise ValueError(msg)
+        seen_cursors.add(cursor)
+
+
+def _get_merge_gateway_models() -> tuple[str, ...]:
+    """Return cached model IDs; discovery failures leave the selector usable."""
+    global _merge_gateway_models_cache  # noqa: PLW0603  # module-level cache
+    if _merge_gateway_models_cache is not None:
+        return _merge_gateway_models_cache
+    api_key = resolve_provider_credential(MERGE_GATEWAY_PROVIDER)
+    if not api_key:
+        return ()
+    try:
+        _merge_gateway_models_cache = _fetch_merge_gateway_models(api_key)
+    except Exception:  # Optional discovery must not break the UI.
+        logger.debug("Merge Gateway model discovery failed", exc_info=True)
+        _merge_gateway_models_cache = ()
+    return _merge_gateway_models_cache
 
 
 _LOCAL_HOSTNAMES: frozenset[str] = frozenset(

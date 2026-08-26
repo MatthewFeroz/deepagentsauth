@@ -5266,6 +5266,8 @@ def _get_provider_kwargs(
     config = ModelConfig.load()
     result = config.get_effective_kwargs(provider, model_name=model_name)
     from deepagents_code.model_config import (
+        MERGE_GATEWAY_OPENAI_BASE_URL,
+        MERGE_GATEWAY_PROVIDER,
         OPTIONAL_AUTH_ENV,
         PROVIDER_API_KEY_ENV,
         resolve_env_var,
@@ -5284,6 +5286,9 @@ def _get_provider_kwargs(
         api_key = resolve_env_var(api_key_env)
         if api_key and provider != "google_anthropic_vertex":
             result["api_key"] = api_key
+
+    if provider == MERGE_GATEWAY_PROVIDER:
+        result.setdefault("base_url", MERGE_GATEWAY_OPENAI_BASE_URL)
 
     # `langchain-ollama` has no `api_key` kwarg; hosted Ollama (Cloud or
     # gateway) needs the bearer token threaded through `client_kwargs.headers`.
@@ -5762,7 +5767,7 @@ def create_model(
         warn_on_split_credential_source(provider)
         apply_stored_credentials(provider)
 
-    from deepagents_code.model_config import CODEX_PROVIDER
+    from deepagents_code.model_config import CODEX_PROVIDER, MERGE_GATEWAY_PROVIDER
 
     # Early credential check — fail fast with an actionable message instead of
     # letting the provider SDK raise an opaque auth error on first invocation.
@@ -5894,6 +5899,8 @@ def create_model(
             raise ModelConfigError(msg) from exc
     elif class_path:
         model = _create_model_from_class(class_path, model_name, provider, kwargs)
+    elif provider == MERGE_GATEWAY_PROVIDER:
+        model = _create_model_via_init(model_name, "openai", kwargs)
     else:
         model = _create_model_via_init(model_name, provider, kwargs)
 

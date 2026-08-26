@@ -4926,6 +4926,14 @@ api_key_env = "TOGETHER_API_KEY"
         assert kwargs["api_key"] == "together-key"
         assert "base_url" not in kwargs
 
+    def test_merge_gateway_uses_openai_compatibility_endpoint(self) -> None:
+        """Merge Gateway credentials pair with its documented LangChain URL."""
+        with patch.dict("os.environ", {"MERGE_GATEWAY_API_KEY": "mg_test"}, clear=True):
+            kwargs = _get_provider_kwargs("merge-gateway")
+
+        assert kwargs["api_key"] == "mg_test"
+        assert kwargs["base_url"] == model_config.MERGE_GATEWAY_OPENAI_BASE_URL
+
     def test_stored_auth_base_url_reaches_kwargs_without_env_var(
         self, tmp_path: Path
     ) -> None:
@@ -5775,6 +5783,27 @@ class TestCreateModelFromClass:
 
             with pytest.raises(ModelConfigError, match="Failed to instantiate"):
                 _create_model_from_class("my_pkg:BadModel", "model", "custom", {})
+
+
+class TestCreateMergeGatewayModel:
+    """Tests for first-class Merge Gateway construction."""
+
+    def test_uses_openai_adapter_with_merge_endpoint(self) -> None:
+        fake_model = Mock(profile={"tool_calling": True})
+        with (
+            patch.dict("os.environ", {"MERGE_GATEWAY_API_KEY": "mg_test"}, clear=True),
+            patch(
+                "deepagents_code.config._create_model_via_init",
+                return_value=fake_model,
+            ) as create_model_via_init,
+        ):
+            result = create_model("merge-gateway:anthropic/claude-sonnet-5")
+
+        assert result.provider == "merge-gateway"
+        _, adapter, kwargs = create_model_via_init.call_args.args
+        assert adapter == "openai"
+        assert kwargs["api_key"] == "mg_test"
+        assert kwargs["base_url"] == model_config.MERGE_GATEWAY_OPENAI_BASE_URL
 
 
 class TestCreateModelWithCustomClass:
